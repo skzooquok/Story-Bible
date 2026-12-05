@@ -2,15 +2,23 @@
 // Projects, character profiles, relationships, storylines, scenes, who-knows-what, world, rules.
 // Active entries are assembled into one block and injected into the prompt.
 
-import { extension_settings, getContext } from '../../../extensions.js';
-import {
-    saveSettingsDebounced,
-    eventSource,
-    event_types,
-    setExtensionPrompt,
-    extension_prompt_types,
-    extension_prompt_roles,
-} from '../../../../script.js';
+// Uses only the official SillyTavern.getContext() API, so it survives internal changes.
+const getContext = () => globalThis.SillyTavern.getContext();
+const saveSettingsDebounced = () => { try { getContext().saveSettingsDebounced(); } catch (e) { console.warn('[Story Bible] save failed', e); } };
+const IN_CHAT = 1; // extension_prompt_types.IN_CHAT
+const ROLE_SYSTEM = 0; // extension_prompt_roles.SYSTEM
+
+function showErr(e, where) {
+    console.error('[Story Bible]', where, e);
+    try {
+        const d = document.createElement('div');
+        d.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99999;padding:10px 12px;border-radius:10px;background:#5a1020;color:#fff;font:14px sans-serif;';
+        d.textContent = `Story Bible: ошибка (${where}): ${e && e.message ? e.message : e}`;
+        d.onclick = () => d.remove();
+        document.body.appendChild(d);
+        setTimeout(() => d.remove(), 20000);
+    } catch { /* nothing else to do */ }
+}
 
 const MOD = 'story_bible';
 const PROMPT_KEY = 'story_bible_prompt';
@@ -87,12 +95,15 @@ const PRIVATE_FIELD = { k: 'priv', l: 'Личная заметка (в пром�
 const uid = () => Math.random().toString(36).slice(2, 10);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-let countTokens = async (t) => Math.ceil(t.length / 3.2);
-import('../../../tokenizers.js').then((m) => { if (m.getTokenCountAsync) countTokens = m.getTokenCountAsync; }).catch(() => {});
+const tokenCounter = async (t) => {
+    try { const f = getContext().getTokenCountAsync; if (f) return await f(t); } catch { /* fall back */ }
+    return Math.ceil(t.length / 3.2);
+};
 
 function S() {
-    if (!extension_settings[MOD]) extension_settings[MOD] = {};
-    const s = extension_settings[MOD];
+    const store = getContext().extensionSettings;
+    if (!store[MOD]) store[MOD] = {};
+    const s = store[MOD];
     s.projects ??= {};
     s.enabled ??= true;
     s.depth ??= 2;
@@ -182,7 +193,7 @@ function updatePrompt() {
     const s = S();
     const val = s.enabled ? buildPrompt(recentText()).text : '';
     try {
-        setExtensionPrompt(PROMPT_KEY, val, extension_prompt_types.IN_CHAT, s.depth, false, extension_prompt_roles.SYSTEM);
+        getContext().setExtensionPrompt(PROMPT_KEY, val, IN_CHAT, s.depth, false, ROLE_SYSTEM);
     } catch (err) { console.warn('[Story Bible] setExtensionPrompt failed', err); }
 }
 
@@ -345,7 +356,7 @@ function render() {
 
 async function refreshCounts() {
     const { text, count } = buildPrompt(recentText());
-    const tokens = text ? await countTokens(text) : 0;
+    const tokens = text ? await tokenCounter(text) : 0;
     const line = `${count} ${count === 1 ? 'запись' : 'записей'} · ≈${tokens} токенов`;
     const a = root?.querySelector('#sb_sub');
     if (a) a.textContent = 'в промпте: ' + line;
@@ -544,13 +555,38 @@ function initRoot() {
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && root.classList.contains('open')) closePhone(); });
 }
 
+/* ---------- extra entry points ---------- */
+function addEntryPoints() {
+    const menu = document.getElementById('extensionsMenu');
+    if (menu && !document.getElementById('sb_menu')) {
+        const it = document.createElement('div');
+        it.id = 'sb_menu';
+        it.className = 'list-group-item flex-container flexGap5';
+        it.innerHTML = '<div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div>Story Bible';
+        it.addEventListener('click', openPhone);
+        menu.appendChild(it);
+    }
+    const panel = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (panel && !document.getElementById('sb_open_btn')) {
+        const d = document.createElement('div');
+        d.innerHTML = '<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Story Bible</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content"><div class="menu_button" id="sb_open_btn">Открыть Story Bible</div></div></div>';
+        panel.appendChild(d);
+        document.getElementById('sb_open_btn').addEventListener('click', openPhone);
+    }
+}
+
 /* ---------- init ---------- */
-jQuery(() => {
-    proj();
-    initRoot();
-    initFab();
-    eventSource.on(event_types.CHAT_CHANGED, loadChat);
-    eventSource.on(event_types.GENERATION_STARTED, updatePrompt);
-    loadChat();
+function boot() {
+    try { proj(); } catch (e) { showErr(e, 'настройки'); return; }
+    try { initRoot(); initFab(); } catch (e) { showErr(e, 'интерфейс'); return; }
+    try { addEntryPoints(); } catch (e) { showErr(e, 'меню'); }
+    try {
+        const ctx = getContext();
+        ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, loadChat);
+        ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED, updatePrompt);
+        loadChat();
+    } catch (e) { showErr(e, 'события'); }
     console.log('[Story Bible] loaded');
-});
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
